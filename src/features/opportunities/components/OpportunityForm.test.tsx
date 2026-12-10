@@ -296,51 +296,68 @@ it("keeps an authored question unchanged across language switches", async () => 
 });
 
 it("requires a specified makeup model sex and previews deduction items as review", async () => {
-  const user = userEvent.setup();
-  const onSubmit = vi.fn();
-  render(<OpportunityForm onSubmit={onSubmit} />);
-  await completeRequiredFields(user);
-  await user.clear(screen.getByLabelText("시작 일시"));
-  await user.type(screen.getByLabelText("시작 일시"), "2026-12-01T10:00");
-  await user.clear(screen.getByLabelText("지원 마감 일시"));
-  await user.type(screen.getByLabelText("지원 마감 일시"), "2026-11-30T18:00");
-  await user.type(screen.getByLabelText("혜택 설명"), "시험 종료 후 현금 지급");
-  await user.selectOptions(
-    screen.getByLabelText("모집 분야"),
-    "makeup_certification",
-  );
+  vi.useFakeTimers({
+    now: new Date("2026-11-01T00:00:00Z"),
+    shouldAdvanceTime: true,
+  });
+  try {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    render(<OpportunityForm onSubmit={onSubmit} />);
+    await completeRequiredFields(user);
+    await user.clear(screen.getByLabelText("시작 일시"));
+    await user.type(screen.getByLabelText("시작 일시"), "2026-12-01T10:00");
+    await user.clear(screen.getByLabelText("지원 마감 일시"));
+    await user.type(
+      screen.getByLabelText("지원 마감 일시"),
+      "2026-11-30T18:00",
+    );
+    await user.type(
+      screen.getByLabelText("혜택 설명"),
+      "시험 종료 후 현금 지급",
+    );
+    await user.selectOptions(
+      screen.getByLabelText("모집 분야"),
+      "makeup_certification",
+    );
 
-  expect(screen.getByText("현재 속눈썹 연장을 하고 있나요?")).toBeVisible();
-  expect(
-    screen.getByRole("link", { name: "2026년 큐넷 시험 공고" }),
-  ).toHaveAttribute("href", expect.stringContaining("q-net.or.kr"));
-  expect(screen.queryByText(/타투|헤나/)).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "공고 미리보기" }));
-  expect(screen.getByText("필요한 모델 성별을 선택해 주세요.")).toBeVisible();
-  expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByText("현재 속눈썹 연장을 하고 있나요?")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "2026년 큐넷 시험 공고" }),
+    ).toHaveAttribute("href", expect.stringContaining("q-net.or.kr"));
+    expect(screen.queryByText(/타투|헤나/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "공고 미리보기" }));
+    expect(screen.getByText("필요한 모델 성별을 선택해 주세요.")).toBeVisible();
+    expect(onSubmit).not.toHaveBeenCalled();
 
-  await user.selectOptions(screen.getByLabelText("필요한 모델 성별"), "female");
-  await user.click(screen.getByRole("button", { name: "공고 미리보기" }));
-  expect(onSubmit).toHaveBeenCalledWith(
-    expect.objectContaining({
-      category: "makeup_certification",
-      requiredModelSex: "female",
-      rulesetVersion: 2,
-      rules: expect.arrayContaining([
-        expect.objectContaining({
-          field: "matchesRequiredSex",
-          effect: "hard_fail",
-          question: expect.objectContaining({
-            ko: expect.stringContaining("여성"),
+    await user.selectOptions(
+      screen.getByLabelText("필요한 모델 성별"),
+      "female",
+    );
+    await user.click(screen.getByRole("button", { name: "공고 미리보기" }));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: "makeup_certification",
+        requiredModelSex: "female",
+        rulesetVersion: 2,
+        rules: expect.arrayContaining([
+          expect.objectContaining({
+            field: "matchesRequiredSex",
+            effect: "hard_fail",
+            question: expect.objectContaining({
+              ko: expect.stringContaining("여성"),
+            }),
           }),
-        }),
-        expect.objectContaining({
-          field: "hasEyelashExtensions",
-          effect: "needs_review",
-        }),
-      ]),
-    }),
-  );
+          expect.objectContaining({
+            field: "hasEyelashExtensions",
+            effect: "needs_review",
+          }),
+        ]),
+      }),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("blocks a makeup preview outside the verified 2026 exam year", async () => {

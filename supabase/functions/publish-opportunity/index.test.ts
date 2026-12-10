@@ -297,49 +297,55 @@ registerTest("rejects a 2027 makeup date under the 2026 ruleset", async () => {
 registerTest(
   "publishes the 2026 makeup template with a recruiter-specified sex",
   async () => {
-    const { dependencies, persisted } = createDependencies(recruiterId);
-    const input = createInput();
-    const rules = buildOpportunityRules({
-      category: "makeup_certification",
-      rulesetVersion: 2,
-      requiredModelSex: "female",
-      conditions: [],
-    });
-    const response = await createPublishOpportunityHandler(dependencies)(
-      new Request("http://localhost/functions/v1/publish-opportunity", {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer recruiter-token",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          ...input,
-          draft: {
-            ...input.draft,
-            category: "makeup_certification",
-            rulesetId: "makeup-certification",
-            startsAt: "2026-12-01T10:00:00.000Z",
-            closesAt: "2026-11-30T10:00:00.000Z",
-            requiredModelSex: "female",
-            conditions: [],
-            rules,
+    const originalDateNow = Date.now;
+    Date.now = () => Date.parse("2026-11-01T00:00:00.000Z");
+    try {
+      const { dependencies, persisted } = createDependencies(recruiterId);
+      const input = createInput();
+      const rules = buildOpportunityRules({
+        category: "makeup_certification",
+        rulesetVersion: 2,
+        requiredModelSex: "female",
+        conditions: [],
+      });
+      const response = await createPublishOpportunityHandler(dependencies)(
+        new Request("http://localhost/functions/v1/publish-opportunity", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer recruiter-token",
+            "Content-Type": "application/json",
           },
-          confirmedHardRuleIds: rules
-            .filter((rule) => rule.effect === "hard_fail")
-            .map((rule) => rule.id),
+          body: JSON.stringify({
+            ...input,
+            draft: {
+              ...input.draft,
+              category: "makeup_certification",
+              rulesetId: "makeup-certification",
+              startsAt: "2026-12-01T10:00:00.000Z",
+              closesAt: "2026-11-30T10:00:00.000Z",
+              requiredModelSex: "female",
+              conditions: [],
+              rules,
+            },
+            confirmedHardRuleIds: rules
+              .filter((rule) => rule.effect === "hard_fail")
+              .map((rule) => rule.id),
+          }),
         }),
-      }),
-    );
+      );
 
-    assertEquals(response.status, 201);
-    assertEquals(
-      persisted[0]?.draft.rules.some(
-        (rule) =>
-          rule.field === "hasEyelashExtensions" &&
-          rule.effect === "needs_review",
-      ),
-      true,
-    );
+      assertEquals(response.status, 201);
+      assertEquals(
+        persisted[0]?.draft.rules.some(
+          (rule) =>
+            rule.field === "hasEyelashExtensions" &&
+            rule.effect === "needs_review",
+        ),
+        true,
+      );
+    } finally {
+      Date.now = originalDateNow;
+    }
   },
 );
 

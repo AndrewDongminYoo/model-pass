@@ -1,5 +1,13 @@
 import { e2eBaseUrl, test, expect } from "./fixtures";
-import { makeupCertificationV2Locked } from "../src/features/eligibility/templates/makeup-certification-v2";
+import {
+  buildOpportunityRules,
+  type BuildOpportunityRulesInput,
+} from "../src/features/eligibility/domain/opportunity-conditions";
+import type { RuleDefinition } from "../src/features/eligibility/domain/types";
+import {
+  makeupCertificationV2Locked,
+  makeupCertificationV2Metadata,
+} from "../src/features/eligibility/templates/makeup-certification-v2";
 
 test("publishes an authenticated recruiter opportunity and returns private workflow links", async ({
   browser,
@@ -142,7 +150,43 @@ test("publishes an authenticated recruiter opportunity and returns private workf
   }
 });
 
-test("publishes a source-aligned makeup opportunity with recruiter-selected model sex", async ({
+test("rejects a makeup exam date outside the template's exam year", async ({
+  browser,
+  pilotData,
+}) => {
+  const examYear = makeupCertificationV2Metadata.applicableExamYear;
+  const otherYear = Math.max(examYear, new Date().getFullYear()) + 1;
+  const context = await browser.newContext({
+    baseURL: e2eBaseUrl,
+    storageState: pilotData.recruiterOne.storageState,
+  });
+
+  try {
+    const page = await context.newPage();
+    await page.goto("/opportunities/new");
+    await page.getByLabel("Category").selectOption("makeup_certification");
+    await page.getByLabel("Procedure").fill("Makeup practical exam model");
+    await page.getByLabel("Starts at").fill(`${otherYear}-06-02T10:00`);
+    await page.getByLabel("Closes at").fill(`${otherYear}-06-01T10:00`);
+    await page.getByLabel("Benefit type").selectOption("cash");
+    await page.getByLabel("Cash amount").fill("100000");
+    await page.getByLabel("Benefit description").fill("Cash after the exam");
+    await page.getByLabel("Required model sex").selectOption("female");
+    await page.getByRole("button", { name: "Preview opportunity" }).click();
+    await expect(
+      page.getByText(
+        `Only ${examYear} exam dates can be published with this template.`,
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("region", { name: "Opportunity preview" }),
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("sends a source-aligned makeup opportunity with recruiter-selected model sex", async ({
   browser,
   pilotData,
 }) => {
@@ -155,11 +199,31 @@ test("publishes a source-aligned makeup opportunity with recruiter-selected mode
     const preferredQuestion =
       "Can you receive the bridal eye makeup described here?";
     const page = await context.newPage();
+    // The template accepts dates in its own exam year only, so the real clock would expire this test.
+    // The local server keeps the real clock, so the test answers the publication request itself.
+    // The publish-opportunity Deno test covers the server with its own pinned clock.
+    await page.clock.setFixedTime(new Date("2026-11-01T00:00:00Z"));
+    const opportunityId = pilotData.makeupExamOpportunityId;
+    const publications: MakeupPublicationRequest[] = [];
+    await page.route("**/functions/v1/publish-opportunity", async (route) => {
+      publications.push(
+        route.request().postDataJSON() as MakeupPublicationRequest,
+      );
+      await route.fulfill({
+        status: 201,
+        headers: { "Access-Control-Allow-Origin": "*" },
+        json: {
+          opportunityId,
+          applicantPath: `/opportunities/${opportunityId}/apply`,
+          recruiterReviewPath: `/recruiter/opportunities/${opportunityId}/applications`,
+        },
+      });
+    });
     await page.goto("/opportunities/new");
     await page.getByLabel("Category").selectOption("makeup_certification");
     await page.getByLabel("Procedure").fill("2026 makeup practical exam model");
-    await page.getByLabel("Starts at").fill(localDateTime(8));
-    await page.getByLabel("Closes at").fill(localDateTime(7));
+    await page.getByLabel("Starts at").fill("2026-12-01T10:00");
+    await page.getByLabel("Closes at").fill("2026-11-30T18:00");
     await page.getByLabel("Benefit type").selectOption("cash");
     await page.getByLabel("Cash amount").fill("100000");
     await page.getByLabel("Benefit description").fill("Cash after the exam");
@@ -209,15 +273,65 @@ test("publishes a source-aligned makeup opportunity with recruiter-selected mode
     }
     await page.getByRole("button", { name: "Publish opportunity" }).click();
     await expect(page.getByText("Opportunity published.")).toBeVisible();
-    const recruiterPath = await page
-      .getByRole("link", { name: "Recruiter review link" })
-      .getAttribute("href");
-    expect(recruiterPath).not.toBeNull();
-    const applicantPath = await page
-      .getByRole("link", { name: "Applicant link" })
-      .getAttribute("href");
-    expect(applicantPath).not.toBeNull();
-    await page.goto(applicantPath!);
+    await expect(
+      page.getByRole("link", { name: "Applicant link" }),
+    ).toHaveAttribute("href", `/opportunities/${opportunityId}/apply`);
+    await expect(
+      page.getByRole("link", { name: "Recruiter review link" }),
+    ).toHaveAttribute(
+      "href",
+      `/recruiter/opportunities/${opportunityId}/applications`,
+    );
+
+    expect(publications).toHaveLength(1);
+    const { confirmedHardRuleIds, draft } = publications[0]!;
+    expect(draft).toMatchObject({
+      category: "makeup_certification",
+      requiredModelSex: "female",
+      rulesetId: makeupCertificationV2Metadata.id,
+      rulesetVersion: makeupCertificationV2Metadata.version,
+    });
+    expect(draft.conditions).toEqual([
+      expect.objectContaining({
+        effect: "needs_review",
+        expected: true,
+        question: { en: preferredQuestion, ko: preferredQuestion },
+      }),
+    ]);
+    expect(draft.rules).toEqual(
+      buildOpportunityRules({
+        category: "makeup_certification",
+        conditions: draft.conditions,
+        requiredModelSex: "female",
+        rulesetVersion: 2,
+      }),
+    );
+    expect([...confirmedHardRuleIds].sort()).toEqual(
+      draft.rules
+        .filter((rule) => rule.effect === "hard_fail")
+        .map((rule) => rule.id)
+        .sort(),
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+test("submits an application to a published 2026 makeup opportunity", async ({
+  browser,
+  pilotData,
+}) => {
+  const preferredQuestion = pilotData.makeupExamPreferredQuestion;
+  const context = await browser.newContext({
+    baseURL: e2eBaseUrl,
+    storageState: pilotData.recruiterOne.storageState,
+  });
+
+  try {
+    const page = await context.newPage();
+    await page.goto(
+      `/opportunities/${pilotData.makeupExamOpportunityId}/apply`,
+    );
     await expect(
       page.getByRole("group", {
         name: "This opportunity requests a female model. Does that apply to you?",
@@ -262,7 +376,8 @@ test("publishes a source-aligned makeup opportunity with recruiter-selected mode
       .getByRole("group", { name: preferredQuestion })
       .getByLabel("No")
       .check();
-    await birthDate.fill("2010-01-01");
+    // Always under 19, whatever year the test runs in.
+    await birthDate.fill(`${new Date().getFullYear() - 16}-01-01`);
     await page.getByRole("button", { name: "Check eligibility" }).click();
     await expect(
       page.getByRole("heading", {
@@ -293,7 +408,9 @@ test("publishes a source-aligned makeup opportunity with recruiter-selected mode
     await expect(
       page.getByRole("heading", { name: "Application received" }),
     ).toBeVisible();
-    await page.goto(recruiterPath!);
+    await page.goto(
+      `/recruiter/opportunities/${pilotData.makeupExamOpportunityId}/applications`,
+    );
     await expect(
       page.getByRole("heading", { name: "2026 Makeup Applicant" }),
     ).toBeVisible();
@@ -312,6 +429,14 @@ test("publishes a source-aligned makeup opportunity with recruiter-selected mode
     await context.close();
   }
 });
+
+interface MakeupPublicationRequest {
+  confirmedHardRuleIds: string[];
+  draft: BuildOpportunityRulesInput & {
+    rules: RuleDefinition[];
+    rulesetId: string;
+  };
+}
 
 function localDateTime(daysFromNow: number): string {
   const value = new Date(Date.now() + daysFromNow * 24 * 60 * 60 * 1_000);

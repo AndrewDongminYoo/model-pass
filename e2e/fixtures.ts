@@ -10,6 +10,8 @@ import {
   makeupCertificationV1,
   makeupCertificationV1Metadata,
 } from "../src/features/eligibility/templates/makeup-certification-v1";
+import { makeupCertificationV2Metadata } from "../src/features/eligibility/templates/makeup-certification-v2";
+import { buildOpportunityRules } from "../src/features/eligibility/domain/opportunity-conditions";
 import type { RuleDefinition } from "../src/features/eligibility/domain/types";
 import type { OpportunityCategory } from "../src/features/opportunities/domain/opportunity";
 import { resolveLocalSupabaseEnvironment } from "./local-supabase";
@@ -29,6 +31,8 @@ interface RecruiterFixture {
 interface PilotData {
   hairOpportunityId: string;
   makeupOpportunityId: string;
+  makeupExamOpportunityId: string;
+  makeupExamPreferredQuestion: string;
   recruiterOne: RecruiterFixture;
   recruiterTwo: RecruiterFixture;
 }
@@ -98,6 +102,37 @@ export const test = base.extend<object, { pilotData: PilotData }>({
         rulesetVersion: makeupCertificationV1Metadata.version,
         rules: makeupCertificationV1,
       });
+      const makeupExamPreferredQuestion =
+        "Can you receive the bridal eye makeup described here?";
+      const makeupExamOpportunityId = await createOpportunity(serviceClient, {
+        recruiterId: recruiterOne.id,
+        category: "makeup_certification",
+        title: "2026 makeup practical exam model",
+        benefit: {
+          type: "cash",
+          amount: 100_000,
+          description: "Cash after the exam",
+        },
+        rulesetId: makeupCertificationV2Metadata.id,
+        rulesetVersion: makeupCertificationV2Metadata.version,
+        rules: buildOpportunityRules({
+          category: "makeup_certification",
+          rulesetVersion: 2,
+          requiredModelSex: "female",
+          conditions: [
+            {
+              id: "target-makeup",
+              field: "canReceiveTargetMakeup",
+              question: {
+                en: makeupExamPreferredQuestion,
+                ko: makeupExamPreferredQuestion,
+              },
+              expected: true,
+              effect: "needs_review",
+            },
+          ],
+        }),
+      });
 
       const recruiterOneOpportunityId = await createOpportunity(serviceClient, {
         recruiterId: recruiterOne.id,
@@ -141,6 +176,8 @@ export const test = base.extend<object, { pilotData: PilotData }>({
       await use({
         hairOpportunityId,
         makeupOpportunityId,
+        makeupExamOpportunityId,
+        makeupExamPreferredQuestion,
         recruiterOne: {
           opportunityId: recruiterOneOpportunityId,
           storageState: storageState(storageKey, recruiterOne.session),
